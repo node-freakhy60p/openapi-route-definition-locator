@@ -18,52 +18,17 @@
 
 package componenttest
 
-import componenttest.setup.app.TestApiGatewayApplication
+import componenttest.setup.basetest.BaseCompTest
+import componenttest.setup.wiremock.OpenapiDefinitionServedFromDifferentHostServiceMock1
+import componenttest.setup.wiremock.OpenapiDefinitionServedFromDifferentHostServiceMock2
 import componenttest.setup.wiremock.OrderServiceMock
 import componenttest.setup.wiremock.UserServiceMock
-import groovy.json.JsonSlurper
-import net.bretti.openapi.route.definition.locator.core.config.OpenApiRouteDefinitionLocatorProperties
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.web.server.LocalServerPort
 import org.springframework.test.web.reactive.server.FluxExchangeResult
-import org.springframework.test.web.reactive.server.WebTestClient
-import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
 
 import java.time.Duration
 import java.time.Instant
 
-import static org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT
-
-@SpringBootTest(webEnvironment = RANDOM_PORT, classes = TestApiGatewayApplication)
-class OpenApiRouteDefinitionLocatorCompTest extends Specification {
-
-    static final String USER_ID = "user-id-1"
-    static final String ORDER_ID = "order-id-1"
-
-    JsonSlurper jsonSlurper = new JsonSlurper()
-
-    @LocalServerPort
-    int localServerPort
-
-    @Autowired
-    WebTestClient webTestClient
-
-    @Autowired
-    OpenApiRouteDefinitionLocatorProperties locatorProperties
-
-    Duration maxWaitTimeForRouteAddition
-    Duration maxWaitTimeForRouteRemoval
-
-    def setup() {
-        assert locatorProperties.getUpdateScheduler().getFixedDelay() == Duration.ofSeconds(1)
-        assert locatorProperties.getUpdateScheduler().getRemoveRoutesOnUpdateFailuresAfter() == Duration.ofSeconds(5)
-        maxWaitTimeForRouteAddition = locatorProperties.getUpdateScheduler().getFixedDelay().plusSeconds(1)
-        maxWaitTimeForRouteRemoval = locatorProperties.getUpdateScheduler().getRemoveRoutesOnUpdateFailuresAfter() + maxWaitTimeForRouteAddition
-        UserServiceMock.instance.resetAll()
-        OrderServiceMock.instance.resetAll()
-    }
+class OpenApiRouteDefinitionLocatorCompTest extends BaseCompTest {
 
     def "API Gateway routes requests according to OpenAPI definitions"() {
         given:
@@ -80,9 +45,13 @@ class OpenApiRouteDefinitionLocatorCompTest extends Specification {
         OrderServiceMock.instance.mockGetOrder()
         OrderServiceMock.instance.mockPostOrder()
 
+        and:
+        OpenapiDefinitionServedFromDifferentHostServiceMock1.instance.mockGetThings()
+        OpenapiDefinitionServedFromDifferentHostServiceMock2.instance.mockOpenApiDefinition()
+
         when:
         waitForRouteAddition {
-            assert getRoutesFromActuatorEndpoint().size() == 5
+            assert getRoutesFromActuatorEndpoint().size() == 6
         }
 
         and:
@@ -171,6 +140,17 @@ class OpenApiRouteDefinitionLocatorCompTest extends Specification {
         ]
         postOrderRoute.size() == 6
 
+        and:
+        Map getThingsRoute = extractRoute(routes, "GET", "/things")
+        getThingsRoute.predicate == "(Methods: [GET] && Paths: [/things], match trailing slash: true)"
+        getThingsRoute.route_id != null
+        getThingsRoute.filters == [
+                "[[AddResponseHeader X-Response-FromGlobalConfig = 'global-sample-value'], order = 1]",
+        ]
+        getThingsRoute.uri == "http://localhost:9093"
+        getThingsRoute.order == 0
+        getThingsRoute.size() == 5
+
         when:
         FluxExchangeResult<String> getUsersResponse = webTestClient
                 .get().uri("http://localhost:${localServerPort}/users")
@@ -189,7 +169,7 @@ class OpenApiRouteDefinitionLocatorCompTest extends Specification {
         then:
         getUserWithoutHeaderResponse.getRawStatusCode() == 404
         String getUserWithoutHeaderResponseBody = getUserWithoutHeaderResponse.getResponseBody().blockFirst()
-        Map getUserWithoutHeaderResponseBodyJson = jsonSlurper.parseText(getUserWithoutHeaderResponseBody)
+        Map getUserWithoutHeaderResponseBodyJson = jsonSlurper.parseText(getUserWithoutHeaderResponseBody) as Map
         getUserWithoutHeaderResponseBodyJson.timestamp != null
         getUserWithoutHeaderResponseBodyJson.path == "/users/${USER_ID}"
         getUserWithoutHeaderResponseBodyJson.status == 404
@@ -233,6 +213,15 @@ class OpenApiRouteDefinitionLocatorCompTest extends Specification {
         then:
         postOrderResponse.getRawStatusCode() == 201
         postOrderResponse.getResponseBody().blockFirst() == '{"id": "order-id-1"}'
+
+        when:
+        FluxExchangeResult<String> getContextInBaseUriThingsResponse = webTestClient
+                .get().uri("http://localhost:${localServerPort}/things")
+                .exchange().returnResult(String)
+
+        then:
+        getContextInBaseUriThingsResponse.getRawStatusCode() == 200
+        getContextInBaseUriThingsResponse.getResponseBody().blockFirst() == '[{"id": "thing-id-1"}]'
     }
 
     def "OpenAPI Route Definition are removed on retrieval errors only after grace period"() {
@@ -279,34 +268,6 @@ class OpenApiRouteDefinitionLocatorCompTest extends Specification {
         extractRoute(routes, "GET", "/users/{userId}/orders") == null
         extractRoute(routes, "GET", "/users/{userId}/orders/{orderId}") == null
         extractRoute(routes, "POST", "/users/{userId}/orders") == null
-    }
-
-    private Map extractRoute(List routes, String httpMethod, String path) {
-        return routes.find {it.predicate.contains("[${httpMethod}]") && it.predicate.contains("[${path}]") } as Map
-    }
-
-    private List getRoutesFromActuatorEndpoint() {
-        String routesJson = webTestClient.get().uri("http://localhost:${localServerPort}/actuator/gateway/routes")
-                .exchange()
-                .returnResult(String)
-                .getResponseBody()
-                .blockFirst()
-
-        return jsonSlurper.parseText(routesJson) as List
-    }
-
-    private void waitForRouteAddition(Closure<?> conditions) {
-        new PollingConditions(timeout: maxWaitTimeForRouteAddition.getSeconds()).eventually(conditions)
-    }
-
-    private void waitForRouteRemoval(Closure<?> conditions) {
-        new PollingConditions(timeout: maxWaitTimeForRouteRemoval.getSeconds()).eventually(conditions)
-    }
-
-    private void waitForRemovalOfAllRoutes() {
-        waitForRouteRemoval {
-            assert getRoutesFromActuatorEndpoint().size() == 0
-        }
     }
 
 }
