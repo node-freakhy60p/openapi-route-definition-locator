@@ -20,6 +20,7 @@ package net.bretti.sample.apigateway.customizer;
 
 import net.bretti.openapi.route.definition.locator.core.config.OpenApiRouteDefinitionLocatorProperties;
 import net.bretti.openapi.route.definition.locator.core.customizer.OpenApiRouteDefinitionCustomizer;
+import net.bretti.openapi.route.definition.locator.core.impl.utils.MapMerge;
 import org.springframework.cloud.gateway.filter.FilterDefinition;
 import org.springframework.cloud.gateway.route.RouteDefinition;
 import org.springframework.stereotype.Component;
@@ -35,7 +36,8 @@ public class SampleOpenApiRouteDefinitionCustomizer implements OpenApiRouteDefin
             Map<String, Object> openApiGlobalExtensions,
             Map<String, Object> openApiOperationExtensions
     ) {
-        Object xSampleKeyValue = openApiOperationExtensions.get("x-sample-key");
+        Map<String, Object> openApiExtensions = MapMerge.deepMerge(openApiGlobalExtensions, openApiOperationExtensions);
+        Object xSampleKeyValue = openApiExtensions.get("x-sample-key");
         if (!(xSampleKeyValue instanceof String)) {
             return;
         }
